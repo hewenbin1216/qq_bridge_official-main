@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>qq_bridge 手机管理面板</title>
+<style>
+  :root {
+    --bg: #0f1419;
+    --card: #1a212b;
+    --card-border: #2a3342;
+    --text: #e6edf3;
+    --muted: #8b98a5;
+    --accent: #3b82f6;
+    --green: #22c55e;
+    --red: #ef4444;
+    --yellow: #f59e0b;
+    --mono: 'SFMono-Regular', Consolas, 'Courier New', monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    padding: 20px;
+    min-height: 100vh;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 20px;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  h1 { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    display: inline-block;
+    background: var(--muted);
+  }
+  .dot.online { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.offline { background: var(--red); box-shadow: 0 0 8px var(--red); }
+  .subtitle { color: var(--muted); font-size: 13px; }
+  .controls { display: flex; gap: 10px; align-items: center; }
+  button {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--card-border);
+    padding: 7px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+    transition: all .15s;
+  }
+  button:hover { border-color: var(--accent); }
+  button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .card h3 {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: .5px;
+    color: var(--muted);
+    margin-bottom: 10px;
+    font-weight: 600;
+  }
+  .card .value { font-size: 16px; font-weight: 600; }
+  .card .value.big { font-size: 22px; }
+  .status-ok { color: var(--green); }
+  .status-err { color: var(--red); }
+  .status-warn { color: var(--yellow); }
+  .batt-row { display: flex; align-items: center; gap: 12px; margin: 6px 0 4px; }
+  .batt-track { flex: 1; height: 14px; background: #0b0e13; border: 1px solid var(--card-border); border-radius: 8px; overflow: hidden; }
+  .batt-fill { height: 100%; border-radius: 7px; transition: width .4s ease; }
+  .batt-ok { background: var(--green); }
+  .batt-mid { background: var(--yellow); }
+  .batt-low { background: var(--red); }
+  .batt-pct { font-size: 20px; font-weight: 700; min-width: 46px; text-align: right; }
+  .batt-meta { font-size: 12px; opacity: .72; margin-top: 2px; }
+  pre.log {
+    background: #0b0e13;
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    padding: 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.6;
+    overflow: auto;
+    max-height: 420px;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  pre.log .mono { color: #9fb0c0; }
+  .section-title {
+    font-size: 13px;
+    color: var(--muted);
+    margin: 20px 0 10px;
+    font-weight: 600;
+  }
+  .kv { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
+  .kv .k { color: var(--muted); }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .badge.green { background: rgba(34,197,94,.15); color: var(--green); }
+  .badge.red { background: rgba(239,68,68,.15); color: var(--red); }
+  .badge.yellow { background: rgba(245,158,11,.15); color: var(--yellow); }
+  .error-box {
+    background: rgba(239,68,68,.1);
+    border: 1px solid rgba(239,68,68,.3);
+    border-radius: 10px;
+    padding: 16px;
+    margin-bottom: 20px;
+    color: var(--red);
+    font-size: 14px;
+  }
+  .mono-block { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+  /* ---- WiFi 管理 ---- */
+  .wifi-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; }
+  .wifi-current { font-size:13px; color:var(--muted); }
+  .wifi-current b { color:var(--green); }
+  .wifi-toolbar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  .wifi-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:8px; }
+  .wifi-item {
+    background:var(--card); border:1px solid var(--card-border); border-radius:8px;
+    padding:11px 12px; display:flex; align-items:center; gap:10px;
+  }
+  .wifi-item.current { border-color:var(--green); }
+  .wifi-item .sig { font-family:var(--mono); font-size:13px; width:44px; flex:none; }
+  .wifi-item .info { flex:1; min-width:0; }
+  .wifi-item .ssid { font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .wifi-item .meta { font-size:11px; color:var(--muted); margin-top:2px; }
+  .wifi-item button { padding:5px 10px; font-size:12px; flex:none; }
+  .wifi-saved { display:flex; flex-wrap:wrap; gap:8px; }
+  .wifi-saved .chip {
+    display:inline-flex; align-items:center; gap:8px; background:var(--card);
+    border:1px solid var(--card-border); border-radius:16px; padding:5px 8px 5px 12px; font-size:12px;
+  }
+  .wifi-saved .chip button { padding:2px 7px; font-size:11px; border-radius:12px; }
+  .wifi-notice {
+    background:rgba(245,158,11,.08); border:1px solid rgba(245,158,11,.3);
+    border-radius:8px; padding:12px 14px; color:var(--yellow); font-size:13px; line-height:1.6;
+  }
+  .wifi-form { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .wifi-form input {
+    background:#0b0e13; color:var(--text); border:1px solid var(--card-border);
+    border-radius:6px; padding:7px 10px; font-size:13px; min-width:160px; flex:1;
+  }
+  .toast {
+    position:fixed; right:20px; bottom:20px; background:var(--card);
+    border:1px solid var(--accent); border-radius:8px; padding:12px 16px;
+    font-size:13px; box-shadow:0 8px 24px rgba(0,0,0,.4); z-index:99; max-width:340px;
+  }
+  .toast.ok { border-color:var(--green); }
+  .toast.err { border-color:var(--red); }
+</style>
+</head>
+<body>
+<header>
+  <h1><span id="statusDot" class="dot"></span>qq_bridge 手机管理面板</h1>
+  <div class="subtitle" id="hostInfo">目标: 172.16.42.1</div>
+  <div class="controls">
+    <button id="btnRefresh" onclick="refresh(true)">立即刷新</button>
+    <button id="btnAuto" class="active" onclick="toggleAuto()">自动刷新: 开</button>
+  </div>
+</header>
+
+<div id="errorBox" class="error-box" style="display:none"></div>
+
+<div class="grid" id="statusGrid"></div>
+
+<div class="section-title">WiFi 管理（换环境切换网络）</div>
+<div class="card" style="margin-bottom:20px;">
+  <div id="wifiBody"><div class="wifi-notice">加载中…</div></div>
+</div>
+
+<div class="section-title">机器人运行日志（service.log 尾部）</div>
+<pre class="log" id="logBox">加载中...</pre>
+
+<script>
+let autoRefresh = true;
+let timer = null;
+
+function toggleAuto() {
+  autoRefresh = !autoRefresh;
+  document.getElementById('btnAuto').textContent = '自动刷新: ' + (autoRefresh ? '开' : '关');
+  document.getElementById('btnAuto').classList.toggle('active', autoRefresh);
+  if (autoRefresh) startLoop();
+  else stopLoop();
+}
+
+function startLoop() {
+  stopLoop();
+  timer = setInterval(() => refresh(false), 5000);
+}
+
+function stopLoop() {
+  if (timer) { clearInterval(timer); timer = null; }
+}
+
+async function refresh(manual) {
+  try {
+    const [st, lg] = await Promise.all([
+      fetch('/api/status').then(r => r.json()),
+      fetch('/api/logs?lines=250').then(r => r.json()),
+    ]);
+    renderStatus(st);
+    renderLogs(lg);
+  } catch (e) {
+    document.getElementById('errorBox').style.display = 'block';
+    document.getElementById('errorBox').textContent = '面板后端连接失败: ' + e;
+    document.getElementById('statusDot').className = 'dot offline';
+  }
+}
+
+function renderStatus(st) {
+  const dot = document.getElementById('statusDot');
+  const errBox = document.getElementById('errorBox');
+
+  if (!st.ok) {
+    dot.className = 'dot offline';
+    errBox.style.display = 'block';
+    errBox.textContent = 'SSH 连接手机失败: ' + (st.error || '未知错误');
+    return;
+  }
+  errBox.style.display = 'none';
+  dot.className = 'dot online';
+  document.getElementById('hostInfo').textContent = `目标: ${st.host} · 更新于 ${st.ts}`;
+
+  const svcOk = st.service && st.service.includes('started');
+  const svcCls = svcOk ? 'status-ok' : 'status-err';
+
+  const uptime = fmtUptime(st.uptime_sec || 0);
+
+  const cards = [
+    { title: '服务状态', value: st.service || '未知', cls: svcCls },
+    { title: '运行时长', value: uptime, cls: '' },
+    { title: '8081 端口', value: st.port_8081 && st.port_8081.includes('LISTEN') ? '监听中 ✓' : (st.port_8081 || '未监听'), cls: st.port_8081 && st.port_8081.includes('LISTEN') ? 'status-ok' : 'status-err' },
+    { title: 'CPU', value: st.cpu || '-', cls: '' },
+    { title: '内存', value: st.mem || '-', cls: '' },
+    { title: '磁盘 /', value: st.disk || '-', cls: '' },
+    { title: '内核', value: st.kernel || '-', cls: '' },
+  ];
+
+  document.getElementById('statusGrid').innerHTML = cards.map(c =>
+    `<div class="card"><h3>${c.title}</h3><div class="value ${c.cls}">${esc(c.value)}</div></div>`
+  ).join('');
+
+  // 电池电量卡片（多数据源：有电量显示百分比+进度条，无则显示诊断原因）
+  const batt = st.battery || {};
+  let battHtml;
+  if (batt.available && batt.percent != null) {
+    const pct = Math.max(0, Math.min(100, batt.percent));
+    const charging = /charg/i.test(batt.status || '');
+    const barCls = pct <= 20 ? 'batt-low' : (pct <= 50 ? 'batt-mid' : 'batt-ok');
+    const extra = [batt.status, batt.voltage_mv ? batt.voltage_mv + ' mV' : '', batt.temp_c != null ? batt.temp_c + '°C' : ''].filter(Boolean).join(' · ');
+    battHtml = `
+      <div class="card" style="grid-column: span 2;" title="数据源: ${esc(batt.source || '-')}">
+        <h3>🔋 电池电量 ${charging ? '⚡' : ''}</h3>
+        <div class="batt-row">
+          <div class="batt-track"><div class="batt-fill ${barCls}" style="width:${pct}%"></div></div>
+          <div class="batt-pct">${pct}%</div>
+        </div>
+        <div class="batt-meta">${esc(extra || ('数据源: ' + (batt.source || '-')))}</div>
+      </div>`;
+  } else {
+    battHtml = `
+      <div class="card" style="grid-column: span 2;" title="sagit/postmarketOS 已知限制">
+        <h3>🔋 电池电量</h3>
+        <div class="value status-err" style="font-size:15px;">不可用</div>
+        <div class="batt-meta">无电量数据源：${esc(batt.diagnosis || '驱动未加载')}</div>
+      </div>`;
+  }
+  document.getElementById('statusGrid').insertAdjacentHTML('beforeend', battHtml);
+
+  // 进程 + QQ 事件
+  document.getElementById('statusGrid').insertAdjacentHTML('beforeend', `
+    <div class="card" style="grid-column: span 2;">
+      <h3>bot.py 进程</h3>
+      <div class="mono-block">${esc(st.process || '无')}</div>
+    </div>
+    <div class="card" style="grid-column: span 2;">
+      <h3>QQ 连接事件（最近）</h3>
+      <div class="mono-block">${esc(st.qq_events || '无')}</div>
+    </div>
+  `);
+}
+
+/* ==================== WiFi 管理 ==================== */
+let wifiTarget = null;   // 正在输入密码的目标 SSID
+
+async function loadWifi() {
+  const box = document.getElementById('wifiBody');
+  box.innerHTML = '<div class="wifi-notice">正在读取 WiFi 状态…</div>';
+  try {
+    const [st, saved] = await Promise.all([
+      fetch('/api/wifi/status').then(r => r.json()),
+      fetch('/api/wifi/saved').then(r => r.json()),
+    ]);
+    renderWifiStatus(st, saved);
+  } catch (e) {
+    box.innerHTML = `<div class="wifi-notice">WiFi 状态读取失败：${esc(e)}</div>`;
+  }
+}
+
+function renderWifiStatus(st, saved) {
+  const box = document.getElementById('wifiBody');
+
+  // 硬件或服务未就绪：优雅降级，显示说明而不是报错
+  if (st.reason && (!st.hardware_ready || st.nm_ready === false)) {
+    const isHw = !st.hardware_ready;
+    box.innerHTML = `
+      <div class="wifi-notice">
+        ⚠️ ${esc(st.reason)}
+        <div style="margin-top:8px;font-size:12px;color:var(--muted)">
+          ${isHw
+            ? '换环境时只要这台电脑能上网（WiFi/网线均可），手机经 USB 代理即可继续联网，机器人不受影响。WiFi 硬件修复属于刷机级操作，需另行确认后再处理。'
+            : '硬件已就绪，只需启动手机的 WiFi 服务即可使用面板切换网络。'}
+        </div>
+        ${st.nm_ready === false ? '<div style="margin-top:10px"><button onclick="startNm()">启动手机 WiFi 服务</button></div>' : ''}
+      </div>`;
+    return;
+  }
+
+  const cur = st.connected;
+  const radio = (st.radio || '').toLowerCase();
+  let html = `
+    <div class="wifi-head">
+      <div class="wifi-current">
+        当前连接：${cur ? `<b>${esc(cur)}</b>` : '<span style="color:var(--yellow)">未连接</span>'}
+        &nbsp;·&nbsp;射频：${radio === 'enabled' ? '<span class="status-ok">开</span>' : '<span class="status-warn">关</span>'}
+      </div>
+      <div class="wifi-toolbar">
+        <button onclick="doWifiScan()">扫描 WiFi</button>
+        <button id="btnRadio" onclick="toggleRadio()">${radio === 'enabled' ? '关闭射频' : '开启射频'}</button>
+        <button onclick="doWifiDisconnect()">断开连接</button>
+      </div>
+    </div>
+    <div id="wifiScanArea"><div class="wifi-notice" style="color:var(--muted)">点「扫描 WiFi」查看附近网络</div></div>
+    <div class="section-title" style="margin:16px 0 8px;">已保存的网络（点击直接切换，无需密码）</div>
+    <div class="wifi-saved" id="wifiSaved">${renderSaved(saved)}</div>
+  `;
+  box.innerHTML = html;
+}
+
+// SSID/连接名注册表：避免把含引号的 SSID 直接塞进 HTML 属性（会断属性/注入）
+let wifiNames = [];
+function regName(name) { wifiNames.push(name); return wifiNames.length - 1; }
+
+function renderSaved(saved) {
+  if (!saved || !saved.ok || !saved.networks || !saved.networks.length) {
+    return '<span style="color:var(--muted);font-size:12px">无已保存的网络</span>';
+  }
+  return saved.networks.map(n => {
+    const name = esc(n.name);
+    const idx = regName(n.name);
+    return `<span class="chip">${name}
+      <button onclick="doWifiSwitch(wifiNames[${idx}])">连接</button>
+      <button onclick="doWifiForget(wifiNames[${idx}])" title="忘记">✕</button>
+    </span>`;
+  }).join('');
+}
+
+function sigText(s) {
+  if (s >= 70) return { t: '▂▄▆█', c: 'var(--green)' };
+  if (s >= 40) return { t: '▂▄▆_', c: 'var(--yellow)' };
+  return { t: '▂____', c: 'var(--muted)' };
+}
+
+async function doWifiScan() {
+  const area = document.getElementById('wifiScanArea');
+  area.innerHTML = '<div class="wifi-notice" style="color:var(--muted)">扫描中…（约需数秒）</div>';
+  try {
+    const r = await fetch('/api/wifi/scan').then(x => x.json());
+    if (!r.ok) {
+      area.innerHTML = `<div class="wifi-notice">${esc(r.reason || r.error || '扫描失败')}</div>`;
+      return;
+    }
+    if (!r.networks.length) {
+      area.innerHTML = '<div class="wifi-notice" style="color:var(--muted)">未发现可用网络</div>';
+      return;
+    }
+    area.innerHTML = '<div class="wifi-list">' + r.networks.map(n => {
+      const sig = sigText(n.signal);
+      const name = esc(n.ssid);
+      const secured = n.security && n.security !== 'Open';
+      const idx = regName(n.ssid);
+      return `<div class="wifi-item ${n.in_use ? 'current' : ''}">
+        <span class="sig" style="color:${sig.c}">${sig.t}</span>
+        <div class="info">
+          <div class="ssid">${name}${n.in_use ? ' ✓' : ''}</div>
+          <div class="meta">${n.signal}% · ${esc(n.security)} · 信道 ${esc(n.channel)}</div>
+        </div>
+        <button onclick="askWifiPwd(wifiNames[${idx}], ${secured})">${n.in_use ? '重连' : '连接'}</button>
+      </div>`;
+    }).join('') + '</div>';
+  } catch (e) {
+    area.innerHTML = `<div class="wifi-notice">扫描失败：${esc(e)}</div>`;
+  }
+}
+
+function askWifiPwd(ssid, secured) {
+  wifiTarget = ssid;
+  const area = document.getElementById('wifiScanArea');
+  const form = document.getElementById('wifiPwdForm');
+  if (form) form.remove();
+  const div = document.createElement('div');
+  div.id = 'wifiPwdForm';
+  div.className = 'wifi-form';
+  div.innerHTML = `
+    <input type="text" id="wifiSsid" value="${esc(ssid)}" readonly title="SSID">
+    <input type="password" id="wifiPwd" placeholder="${secured ? '输入 WiFi 密码' : '开放网络，可直接连接'}" onkeydown="if(event.key==='Enter')submitWifiPwd()">
+    <button onclick="submitWifiPwd()">连接</button>
+    <button onclick="wifiTarget=null;document.getElementById('wifiPwdForm').remove()">取消</button>
+  `;
+  area.appendChild(div);
+  document.getElementById('wifiPwd').focus();
+}
+
+async function submitWifiPwd() {
+  if (!wifiTarget) return;
+  const pwd = document.getElementById('wifiPwd').value;
+  const btn = document.getElementById('wifiPwdForm').querySelector('button');
+  btn.textContent = '连接中…'; btn.disabled = true;
+  try {
+    const body = { ssid: wifiTarget };
+    if (pwd) body.password = pwd;
+    const r = await fetch('/api/wifi/connect', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body),
+    }).then(x => x.json());
+    toast(r.ok ? '已连接：' + wifiTarget : ('连接失败：' + (r.message || r.error || '未知')), r.ok);
+    if (r.ok) { wifiTarget = null; await loadWifi(); }
+  } catch (e) {
+    toast('连接失败：' + e, false);
+  }
+}
+
+async function doWifiSwitch(name) {
+  toast('正在切换…', true);
+  try {
+    const r = await fetch('/api/wifi/switch', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name}),
+    }).then(x => x.json());
+    toast(r.ok ? '已切换到：' + name : ('切换失败：' + (r.message || r.error || '')), r.ok);
+    if (r.ok) await loadWifi();
+  } catch (e) { toast('切换失败：' + e, false); }
+}
+
+async function doWifiForget(name) {
+  if (!confirm('确定忘记「' + name + '」？将删除手机上的保存配置。')) return;
+  try {
+    const r = await fetch('/api/wifi/forget', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name}),
+    }).then(x => x.json());
+    toast(r.ok ? '已忘记：' + name : ('失败：' + (r.message || r.error || '')), r.ok);
+    if (r.ok) await loadWifi();
+  } catch (e) { toast('失败：' + e, false); }
+}
+
+async function doWifiDisconnect() {
+  try {
+    const r = await fetch('/api/wifi/disconnect', {method:'POST'}).then(x => x.json());
+    toast(r.ok ? '已断开' : ('失败：' + (r.message || r.error || '')), r.ok);
+    if (r.ok) await loadWifi();
+  } catch (e) { toast('失败：' + e, false); }
+}
+
+async function startNm() {
+  toast('正在启动手机 WiFi 服务…', true);
+  try {
+    const r = await fetch('/api/wifi/start-service', {method:'POST'}).then(x => x.json());
+    toast(r.ok ? 'WiFi 服务已启动' : ('启动未完成：' + (r.message || r.error || '')), r.ok);
+    await loadWifi();
+  } catch (e) { toast('启动失败：' + e, false); }
+}
+
+async function toggleRadio() {
+  const btn = document.getElementById('btnRadio');
+  const turnOn = btn.textContent.includes('开启');
+  try {
+    const r = await fetch('/api/wifi/radio', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled:turnOn}),
+    }).then(x => x.json());
+    toast(r.ok ? (turnOn ? '射频已开启' : '射频已关闭') : ('失败：' + (r.message || r.error || '')), r.ok);
+    if (r.ok) await loadWifi();
+  } catch (e) { toast('失败：' + e, false); }
+}
+
+function toast(msg, ok) {
+  let t = document.getElementById('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.appendChild(t); }
+  t.className = 'toast ' + (ok ? 'ok' : 'err');
+  t.textContent = msg;
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.remove(), 4000);
+}
+
+function renderLogs(lg) {
+  const box = document.getElementById('logBox');
+  if (!lg.ok) {
+    box.textContent = '日志拉取失败: ' + (lg.error || '未知');
+    return;
+  }
+  box.textContent = lg.logs || '(空)';
+  box.scrollTop = box.scrollHeight;
+}
+
+function fmtUptime(sec) {
+  sec = Math.floor(sec);
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return d > 0 ? `${d}天${h}时${m}分` : `${h}时${m}分`;
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+refresh(true);
+loadWifi();
+startLoop();
+</script>
+</body>
+</html>
