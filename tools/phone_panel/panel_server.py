@@ -7,12 +7,20 @@
 （paramiko 若缺：pip install paramiko）。
 
 用法：
-    python panel_server.py [端口]      # 默认 18081，浏览器开 http://127.0.0.1:18081
+    python panel_server.py [端口]      # 电脑模式默认 18081，浏览器开 http://127.0.0.1:18081
+                                      # 手机本机模式(PANEL_LOCAL=1)绑 0.0.0.0，
+                                      # 可用 http://172.16.42.1:18081/（USB RNDIS，推荐）
+                                      # 或手机当前 WiFi IP（需电脑与手机同网段且无 AP 隔离）
 
 API：
+    GET  /api/dashboard       # 首屏聚合（status+logs+device+wifi），支持 ?force=1
     GET  /api/status          # 手机整体状态（服务/进程/端口/资源/QQ 连接）
     GET  /api/logs?lines=200  # 机器人日志尾部
     GET  /api/health          # 面板自身健康检查
+    GET  /api/device          # 电量（真实读取，不可用时给原因）+ 有线/无线 IP
+    GET  /api/projects        # 机器人项目列表（自动发现 OpenRC 服务）
+    POST /api/projects/{id}/action  # {action: start|stop|restart}
+    GET  /api/projects/{id}/logs    # 单个项目日志尾部
     GET  /api/wifi/status     # WiFi 硬件/射频/当前连接状态
     GET  /api/wifi/scan       # 扫描附近 WiFi（SSID/信号/加密）
     GET  /api/wifi/saved      # 已保存的 WiFi 配置
@@ -29,8 +37,9 @@ import json
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 
 try:
     import paramiko
@@ -38,6 +47,8 @@ except ImportError:  # 手机本机模式不需要 paramiko
     paramiko = None
 
 import wifi_ops
+import device_ops
+import projects
 
 # ---- 连接配置（新机 sagit，USB RNDIS）----
 SSH_HOST = os.environ.get("PANEL_SSH_HOST", "172.16.42.1")
@@ -53,13 +64,25 @@ PANEL_BIND = os.environ.get("PANEL_BIND", "127.0.0.1")
 # 面板自身监听
 PANEL_PORT = int(os.environ.get("PANEL_PORT", "18081"))
 
-# 缓存：状态拉取有开销，缓存几秒避免前端轮询打爆 SSH
-_CACHE = {"ts": 0.0, "data": None}
-_CACHE_TTL = 5.0
+# 缓存：所有只读端点都走这里，避免 5s 轮询反复起十几个子进程/SSH
+# 键 -> {"ts": 时间戳, "data": 结果}；强制刷新时绕过缓存重写
+_CACHES = {}
+_TTLS = {
+    "status": 5.0,
+    "logs": 5.0,
+    "device": 5.0,
+    "projects": 5.0,
+    "wifi_status": 5.0,
+    "wifi_saved": 30.0,
+}
+_LOG_TAIL_BYTES = 65536  # 只从尾部读，busybox tail 扫全 43MB 要 0.7s，这里 0.02s
 
 # 写操作互斥 + 最近一次 WiFi 操作结果（供前端轮询回执）
 _WIFI_LOCK = threading.Lock()
 _WIFI_LAST = {"ts": 0.0, "data": None}
+
+# 项目启停互斥：避免连点导致同一服务并发 start/stop/restart
+_PROJECT_LOCK = threading.Lock()
 
 
 class _LocalChannel:
@@ -124,118 +147,80 @@ def _run(c, cmd, t=20):
     return out, err
 
 
-def _collect_battery(c):
-    """采集手机电池电量，多数据源自动探测。
-
-    sagit/postmarketOS 上 qcom-fg 常因 DTB 缺 CHG base address 而 probe 失败，
-    /sys/class/power_supply/ 为空。此函数按优先级探测，读不到则给出诊断原因，
-    绝不编造数值；将来驱动修好后无需改面板代码即可自动显示真实电量。
-    """
-    b = {
-        "available": False,
-        "percent": None,
-        "status": "unknown",
-        "voltage_mv": None,
-        "temp_c": None,
-        "source": None,
-        "diagnosis": "",
-    }
-    try:
-        # 数据源1：标准 power_supply（驱动正常时 battery/BATTERY 目录）
-        listing, _ = _run(
-            c,
-            "ls /sys/class/power_supply/ 2>/dev/null | tr '\\n' ' '",
-        )
-        names = (listing or "").split()
-        for name in names:
-            base = f"/sys/class/power_supply/{name}"
-            typ, _ = _run(c, f"cat {base}/type 2>/dev/null")
-            cap, _ = _run(c, f"cat {base}/capacity 2>/dev/null")
-            stt, _ = _run(c, f"cat {base}/status 2>/dev/null")
-            if (typ or "").strip().lower() == "battery" or (cap and cap.strip().isdigit()):
-                if cap and cap.strip().isdigit():
-                    b["percent"] = int(cap.strip())
-                    b["status"] = (stt or "unknown").strip()
-                    b["source"] = f"power_supply/{name}"
-                    v, _ = _run(c, f"cat {base}/voltage_now 2>/dev/null")
-                    if v and v.strip().isdigit():
-                        b["voltage_mv"] = round(int(v.strip()) / 1000)
-                    t, _ = _run(c, f"cat {base}/temp 2>/dev/null")
-                    if t and t.strip().isdigit():
-                        b["temp_c"] = round(int(t.strip()) / 10, 1)
-                    b["available"] = True
-                    return b
-        # 数据源2：upower（若有）
-        up, _ = _run(c, "upower -i /org/freedesktop/UPower/devices/battery_BAT0 2>/dev/null | grep -i percentage || true")
-        if up and "%" in up:
-            digits = "".join(ch for ch in up if ch.isdigit())
-            if digits:
-                b["percent"] = int(digits[:3])
-                b["source"] = "upower"
-                b["available"] = True
-                return b
-        # 都读不到 -> 诊断原因（不造假数值）
-        dmesg, _ = _run(c, "dmesg 2>/dev/null | grep -iE 'qcom-fg|fuel-gauge|probe of.*fuel' | tail -2")
-        if dmesg and dmesg.strip():
-            b["diagnosis"] = " fuel gauge 驱动未加载（DTB/刷机级问题，需另行确认修复）。"
-        elif not names:
-            b["diagnosis"] = " /sys/class/power_supply/ 为空，无可用电量数据源。"
-        else:
-            b["diagnosis"] = " 未找到可读取的电量节点。"
-    except Exception as e:  # noqa: BLE001
-        b["diagnosis"] = f" 读取异常：{type(e).__name__}: {e}"
-    return b
+def _split_sections(text, markers):
+    """按独占一行的 marker 把一次 shell 输出拆回各字段。"""
+    rev = {v: k for k, v in markers.items()}
+    parts = {k: [] for k in markers}
+    cur = None
+    for line in (text or "").splitlines():
+        key = rev.get(line.strip())
+        if key:
+            cur = key
+            continue
+        if cur:
+            parts[cur].append(line)
+    return {k: "\n".join(v).strip() for k, v in parts.items()}
 
 
 def _collect_status():
-    """采集手机端完整状态，返回 dict。"""
+    """采集手机端完整状态。
+
+    优化：原来 10 次 exec（每次起一个 shell/SSH 往返）合并成 1 次；日志只从
+    尾部读 64KB（busybox tail 扫全 43MB 要 0.7s，tail -c 只要 0.02s）。
+    """
     result = {
         "ok": False,
         "host": SSH_HOST,
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
         "error": None,
     }
+    markers = {
+        "uptime": "@@PH_UPTIME@@",
+        "kernel": "@@PH_KERNEL@@",
+        "svc": "@@PH_SVC@@",
+        "proc": "@@PH_PROC@@",
+        "port": "@@PH_PORT@@",
+        "mem": "@@PH_MEM@@",
+        "disk": "@@PH_DISK@@",
+        "cpu": "@@PH_CPU@@",
+        "qq": "@@PH_QQ@@",
+        "data": "@@PH_DATA@@",
+    }
+    cmds = {
+        "uptime": "cat /proc/uptime 2>/dev/null",
+        "kernel": "uname -r 2>/dev/null",
+        "svc": "if [ -e /run/openrc/started/qq-bridge ]; then echo started; elif [ -e /run/openrc/failed/qq-bridge ]; then echo crashed; elif [ -e /run/openrc/starting/qq-bridge ]; then echo starting; else echo stopped; fi",
+        "proc": "pgrep -af 'bot.py' 2>/dev/null | grep -v pgrep || true",
+        "port": "netstat -ltn 2>/dev/null | grep 8081 || echo '8081 未监听'",
+        "mem": "free -h | awk '/^Mem:/{print $3\"/\"$2}'",
+        "disk": "df -h / | awk 'NR==2{print $3\"/\"$2\" (\"$5\")\"}'",
+        "cpu": "cat /proc/loadavg | awk '{print $1\" / \"$2\" / \"$3}'",
+        "qq": (
+            f"tail -c {_LOG_TAIL_BYTES} /home/pmos/qq_bridge/logs/service.log 2>/dev/null"
+            " | tail -n 3000 | grep -E 'Bot .* connected|READY|disconnected|adapter' | tail -5"
+        ),
+        "data": "ls -la /home/pmos/qq_bridge/data/ 2>/dev/null | head -15",
+    }
+    shell = "; ".join(
+        f"printf '%s\\n' '{markers[k]}'; {cmds[k]}" for k in markers
+    )
     c = None
     try:
         c = _ssh()
-        # 系统基础
-        up, _ = _run(c, "cat /proc/uptime")
-        uname, _ = _run(c, "uname -r")
+        out, _ = _run(c, shell, t=30)
+        sec = _split_sections(out, markers)
+
+        up = sec["uptime"]
         result["uptime_sec"] = float(up.split()[0]) if up else 0.0
-        result["kernel"] = uname
-
-        # 服务状态
-        svc, _ = _run(c, "rc-service qq-bridge status 2>&1")
-        result["service"] = svc.replace("* status:", "").strip()
-
-        # 进程（busybox 无 ps -C，用 pgrep -af；匹配 venv 里的 bot.py）
-        proc, _ = _run(c, "pgrep -af 'bot.py' 2>/dev/null | grep -v pgrep || true")
-        result["process"] = proc or "(无 bot.py 进程)"
-
-        # 端口（新机无 ss，用 netstat）
-        port, _ = _run(c, "netstat -ltn 2>/dev/null | grep 8081 || echo '8081 未监听'")
-        result["port_8081"] = port
-
-        # 资源
-        mem, _ = _run(c, "free -h | awk '/^Mem:/{print $3\"/\"$2}'")
-        disk, _ = _run(c, "df -h / | awk 'NR==2{print $3\"/\"$2\" (\"$5\")\"}'")
-        cpu, _ = _run(c, "cat /proc/loadavg | awk '{print $1\" / \"$2\" / \"$3}'")
-        result["mem"] = mem
-        result["disk"] = disk
-        result["cpu"] = "load: " + cpu if cpu else cpu
-
-        # 电池电量（多数据源探测，读不到给诊断不造假）
-        result["battery"] = _collect_battery(c)
-
-        # QQ 连接状态：只扫日志尾部（日志已达 43MB，全文件 grep 要 11s）。
-        # 连接/READY 事件都在最近几百行内，tail 后 grep 等价但降到毫秒级。
-        qq, _ = _run(c, "tail -n 3000 /home/pmos/qq_bridge/logs/service.log 2>/dev/null | grep -E 'Bot .* connected|READY|disconnected|adapter' | tail -5")
-        result["qq_events"] = qq or "(无日志)"
-
-        # 数据文件
-        data, _ = _run(c, "ls -la /home/pmos/qq_bridge/data/ 2>/dev/null | head -15")
-        result["data_dir"] = data
-
+        result["kernel"] = sec["kernel"]
+        result["service"] = sec["svc"].replace("* status:", "").strip()
+        result["process"] = sec["proc"] or "(无 bot.py 进程)"
+        result["port_8081"] = sec["port"]
+        result["mem"] = sec["mem"]
+        result["disk"] = sec["disk"]
+        result["cpu"] = "load: " + sec["cpu"] if sec["cpu"] else sec["cpu"]
+        result["qq_events"] = sec["qq"] or "(无日志)"
+        result["data_dir"] = sec["data"]
         result["ok"] = True
     except Exception as e:  # noqa: BLE001
         result["error"] = f"{type(e).__name__}: {e}"
@@ -251,7 +236,12 @@ def _collect_logs(lines=200):
     c = None
     try:
         c = _ssh()
-        out, err = _run(c, f"tail -n {n} /home/pmos/qq_bridge/logs/service.log 2>&1")
+        # busybox tail -n 会从头扫完整文件；先 tail -c 切尾部再取行，快 40 倍
+        out, err = _run(
+            c,
+            f"tail -c {_LOG_TAIL_BYTES} /home/pmos/qq_bridge/logs/service.log 2>/dev/null"
+            f" | tail -n {n}",
+        )
         return {"ok": True, "logs": out, "err": err}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
@@ -280,6 +270,90 @@ def _wifi_write(fn):
         _WIFI_LAST["data"] = data
         _WIFI_LAST["ts"] = time.time()
         return data
+
+
+def _cached(key, fn, force=False, ttl=None):
+    """TTL 缓存只读结果；force=True 时强制重采并覆盖。"""
+    now = time.time()
+    ttl = _TTLS.get(key, 5.0) if ttl is None else ttl
+    hit = _CACHES.get(key)
+    if not force and hit and now - hit["ts"] < ttl:
+        return hit["data"]
+    data = fn()
+    _CACHES[key] = {"ts": now, "data": data}
+    return data
+
+
+def _clear_caches():
+    _CACHES.clear()
+
+
+def _dashboard(force=False):
+    """一次请求返回首屏全部数据；冷缓存时五路并发采集，热缓存时全是内存命中。"""
+    def logs():
+        return _cached("logs", lambda: _collect_logs(250), force=force)
+
+    jobs = {
+        "status": lambda: _cached("status", _collect_status, force=force),
+        "logs": logs,
+        "device": lambda: _cached(
+            "device", lambda: _wifi_read(device_ops.collect), force=force
+        ),
+        "projects": lambda: _cached(
+            "projects", lambda: _wifi_read(projects.discover), force=force
+        ),
+        "wifi_status": lambda: _cached(
+            "wifi_status", lambda: _wifi_read(wifi_ops.status), force=force
+        ),
+        "wifi_saved": lambda: _cached(
+            "wifi_saved", lambda: _wifi_read(wifi_ops.saved), force=force
+        ),
+    }
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        futures = {k: pool.submit(fn) for k, fn in jobs.items()}
+        return {k: futures[k].result() for k in jobs}
+
+
+def _find_project(c, pid):
+    res = projects.discover(c)
+    for p in res.get("projects", []):
+        if p.get("id") == pid:
+            return p
+    return None
+
+
+def _project_action(pid, act):
+    """项目启停：先重新发现并校验 id，再只对白名单服务执行 rc-service。"""
+    with _PROJECT_LOCK:
+        c = None
+        try:
+            c = _ssh()
+            p = _find_project(c, pid)
+            if not p:
+                return {"ok": False, "error": "项目不存在或未被面板发现"}
+            data = projects.action(c, p, act)
+            _clear_caches()
+            return data
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+        finally:
+            if c:
+                c.close()
+
+
+def _project_logs(pid, lines):
+    c = None
+    try:
+        c = _ssh()
+        p = _find_project(c, pid)
+        if not p:
+            return {"ok": False, "error": "项目不存在或未被面板发现"}
+        return projects.logs(c, p, lines)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+    finally:
+        if c:
+            c.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -315,32 +389,50 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+        force = qs.get("force", [""])[0].lower() in ("1", "true", "yes")
         if path in ("/", "/index.html"):
             return self._serve_index()
         if path == "/api/health":
             return self._send({"ok": True})
+        # 首屏一个请求拿全部；热缓存时几乎零耗时
+        if path == "/api/dashboard":
+            return self._send(_dashboard(force=force))
+        if path == "/api/device":
+            return self._send(_cached(
+                "device", lambda: _wifi_read(device_ops.collect), force=force
+            ))
         if path == "/api/status":
-            now = time.time()
-            if _CACHE["data"] and now - _CACHE["ts"] < _CACHE_TTL:
-                return self._send(_CACHE["data"])
-            data = _collect_status()
-            _CACHE["data"] = data
-            _CACHE["ts"] = now
-            return self._send(data)
+            return self._send(_cached("status", _collect_status, force=force))
         if path == "/api/logs":
             lines = qs.get("lines", ["200"])[0]
-            return self._send(_collect_logs(lines))
+            key = f"logs:{lines}"
+            return self._send(_cached(
+                key, lambda: _collect_logs(lines), force=force, ttl=5.0
+            ))
         if path == "/api/refresh":
-            _CACHE["data"] = None
-            _CACHE["ts"] = 0
+            _clear_caches()
             return self._send(_collect_status())
+        # ---- 机器人项目 ----
+        if path == "/api/projects":
+            return self._send(_cached(
+                "projects", lambda: _wifi_read(projects.discover), force=force
+            ))
+        if path.startswith("/api/projects/") and path.endswith("/logs"):
+            pid = unquote(path[len("/api/projects/"):-len("/logs")].rstrip("/"))
+            lines = qs.get("lines", ["200"])[0]
+            return self._send(_project_logs(pid, lines))
         # ---- WiFi 只读端点 ----
         if path == "/api/wifi/status":
-            return self._send(_wifi_read(wifi_ops.status))
+            return self._send(_cached(
+                "wifi_status", lambda: _wifi_read(wifi_ops.status), force=force
+            ))
         if path == "/api/wifi/scan":
+            # 扫描本身慢且会触发射频动作，不缓存；前端只在用户点按钮时调用
             return self._send(_wifi_read(wifi_ops.scan))
         if path == "/api/wifi/saved":
-            return self._send(_wifi_read(wifi_ops.saved))
+            return self._send(_cached(
+                "wifi_saved", lambda: _wifi_read(wifi_ops.saved), force=force
+            ))
         if path == "/api/wifi/last":
             return self._send({
                 "ok": True,
@@ -354,6 +446,12 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         body = self._body_json()
 
+        if path.startswith("/api/projects/") and path.endswith("/action"):
+            pid = unquote(path[len("/api/projects/"):-len("/action")].rstrip("/"))
+            act = (body.get("action") or "").strip()
+            if not pid:
+                return self._send({"ok": False, "error": "缺少项目 id"}, code=400)
+            return self._send(_project_action(pid, act))
         if path == "/api/wifi/connect":
             ssid = body.get("ssid", "")
             password = body.get("password")

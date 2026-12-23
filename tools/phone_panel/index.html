@@ -80,14 +80,6 @@
   .status-ok { color: var(--green); }
   .status-err { color: var(--red); }
   .status-warn { color: var(--yellow); }
-  .batt-row { display: flex; align-items: center; gap: 12px; margin: 6px 0 4px; }
-  .batt-track { flex: 1; height: 14px; background: #0b0e13; border: 1px solid var(--card-border); border-radius: 8px; overflow: hidden; }
-  .batt-fill { height: 100%; border-radius: 7px; transition: width .4s ease; }
-  .batt-ok { background: var(--green); }
-  .batt-mid { background: var(--yellow); }
-  .batt-low { background: var(--red); }
-  .batt-pct { font-size: 20px; font-weight: 700; min-width: 46px; text-align: right; }
-  .batt-meta { font-size: 12px; opacity: .72; margin-top: 2px; }
   pre.log {
     background: #0b0e13;
     border: 1px solid var(--card-border);
@@ -130,6 +122,32 @@
     font-size: 14px;
   }
   .mono-block { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+  /* ---- 电量与双网 IP ---- */
+  .dev-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:14px; }
+  .dev-card h3 { margin-bottom:8px; }
+  .dev-big { font-size:30px; font-weight:700; line-height:1.1; }
+  .dev-sub { font-size:12px; color:var(--muted); margin-top:6px; line-height:1.6; }
+  .ip-row { display:flex; justify-content:space-between; align-items:baseline; gap:10px; font-size:13px; padding:5px 0; border-bottom:1px solid var(--card-border); }
+  .ip-row:last-child { border-bottom:none; }
+  .ip-row .k { color:var(--muted); flex:none; }
+  .ip-row .v { font-family:var(--mono); text-align:right; word-break:break-all; }
+  /* ---- 机器人项目 ---- */
+  .proj-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:14px; margin-bottom:20px; }
+  .proj-card h3 { font-size:15px; text-transform:none; letter-spacing:0; color:var(--text); margin:0; }
+  .proj-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; }
+  .proj-badge { font-size:11px; font-weight:600; padding:2px 8px; border-radius:12px; border:1px solid currentColor; white-space:nowrap; }
+  .proj-meta { font-size:12px; color:var(--muted); line-height:1.8; word-break:break-all; }
+  .proj-meta b { color:var(--text); font-weight:500; }
+  .proj-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  .proj-actions button { padding:5px 10px; font-size:12px; }
+  .proj-actions button.danger { color:var(--red); }
+  .proj-log {
+    display:none; margin-top:10px; max-height:240px; overflow:auto;
+    background:#0b0e13; border:1px solid var(--card-border); border-radius:8px;
+    padding:10px; font-family:var(--mono); font-size:11px; line-height:1.55;
+    white-space:pre-wrap; word-break:break-all;
+  }
+  .proj-log.show { display:block; }
   /* ---- WiFi 管理 ---- */
   .wifi-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; }
   .wifi-current { font-size:13px; color:var(--muted); }
@@ -184,6 +202,16 @@
 
 <div class="grid" id="statusGrid"></div>
 
+<div class="section-title">设备信息（电量 · 有线/无线 IP）</div>
+<div class="dev-grid" id="deviceGrid">
+  <div class="card dev-card"><h3>电量</h3><div class="dev-sub">加载中…</div></div>
+</div>
+
+<div class="section-title">机器人项目（独立启动 · 停止 · 日志）</div>
+<div class="proj-grid" id="projectGrid">
+  <div class="card"><div class="dev-sub">加载中…</div></div>
+</div>
+
 <div class="section-title">WiFi 管理（换环境切换网络）</div>
 <div class="card" style="margin-bottom:20px;">
   <div id="wifiBody"><div class="wifi-notice">加载中…</div></div>
@@ -215,12 +243,13 @@ function stopLoop() {
 
 async function refresh(manual) {
   try {
-    const [st, lg] = await Promise.all([
-      fetch('/api/status').then(r => r.json()),
-      fetch('/api/logs?lines=250').then(r => r.json()),
-    ]);
-    renderStatus(st);
-    renderLogs(lg);
+    // 首屏/轮询都只发一个请求；后端热缓存时是内存命中，冷缓存时五路并发
+    const d = await fetch('/api/dashboard' + (manual ? '?force=1' : '')).then(r => r.json());
+    renderStatus(d.status);
+    renderLogs(d.logs);
+    renderDevice(d.device);
+    renderProjects(d.projects);
+    if (d.wifi_status) renderWifiStatus(d.wifi_status, d.wifi_saved);
   } catch (e) {
     document.getElementById('errorBox').style.display = 'block';
     document.getElementById('errorBox').textContent = '面板后端连接失败: ' + e;
@@ -261,33 +290,6 @@ function renderStatus(st) {
     `<div class="card"><h3>${c.title}</h3><div class="value ${c.cls}">${esc(c.value)}</div></div>`
   ).join('');
 
-  // 电池电量卡片（多数据源：有电量显示百分比+进度条，无则显示诊断原因）
-  const batt = st.battery || {};
-  let battHtml;
-  if (batt.available && batt.percent != null) {
-    const pct = Math.max(0, Math.min(100, batt.percent));
-    const charging = /charg/i.test(batt.status || '');
-    const barCls = pct <= 20 ? 'batt-low' : (pct <= 50 ? 'batt-mid' : 'batt-ok');
-    const extra = [batt.status, batt.voltage_mv ? batt.voltage_mv + ' mV' : '', batt.temp_c != null ? batt.temp_c + '°C' : ''].filter(Boolean).join(' · ');
-    battHtml = `
-      <div class="card" style="grid-column: span 2;" title="数据源: ${esc(batt.source || '-')}">
-        <h3>🔋 电池电量 ${charging ? '⚡' : ''}</h3>
-        <div class="batt-row">
-          <div class="batt-track"><div class="batt-fill ${barCls}" style="width:${pct}%"></div></div>
-          <div class="batt-pct">${pct}%</div>
-        </div>
-        <div class="batt-meta">${esc(extra || ('数据源: ' + (batt.source || '-')))}</div>
-      </div>`;
-  } else {
-    battHtml = `
-      <div class="card" style="grid-column: span 2;" title="sagit/postmarketOS 已知限制">
-        <h3>🔋 电池电量</h3>
-        <div class="value status-err" style="font-size:15px;">不可用</div>
-        <div class="batt-meta">无电量数据源：${esc(batt.diagnosis || '驱动未加载')}</div>
-      </div>`;
-  }
-  document.getElementById('statusGrid').insertAdjacentHTML('beforeend', battHtml);
-
   // 进程 + QQ 事件
   document.getElementById('statusGrid').insertAdjacentHTML('beforeend', `
     <div class="card" style="grid-column: span 2;">
@@ -299,6 +301,120 @@ function renderStatus(st) {
       <div class="mono-block">${esc(st.qq_events || '无')}</div>
     </div>
   `);
+}
+
+/* ==================== 电量与双网 IP ==================== */
+function renderDevice(dv) {
+  const box = document.getElementById('deviceGrid');
+  if (!dv || dv.ok === false) {
+    box.innerHTML = `<div class="card dev-card"><h3>设备信息</h3><div class="dev-sub">读取失败：${esc(dv && dv.error ? dv.error : '未知')}</div></div>`;
+    return;
+  }
+  const b = dv.battery || {};
+  const n = dv.network || {};
+  const wired = n.wired || {}, wifi = n.wireless || {}, gw = n.default_gateway || {};
+
+  const battHtml = b.available
+    ? `<div class="dev-big status-ok">${esc(b.percent)}%</div>
+       <div class="dev-sub">状态：${esc(b.status || '未知')} · 来源：${esc(b.source || '-')}</div>`
+    : `<div class="dev-big status-warn" style="font-size:20px">不可读</div>
+       <div class="dev-sub">${esc(b.reason || '内核未暴露电量节点')}</div>`;
+
+  const ipCard = (title, iface, info) => {
+    const present = info.present !== false;
+    const ip = info.ipv4 || '<span class="status-warn">未获取到 IP</span>';
+    return `<div class="card dev-card">
+      <h3>${title}</h3>
+      <div class="dev-big" style="font-size:16px">${ip}</div>
+      <div class="ip-row"><span class="k">接口</span><span class="v">${esc(iface)} · ${present ? '<span class="status-ok">存在</span>' : '<span class="status-err">不存在</span>'}</span></div>
+      <div class="ip-row"><span class="k">状态</span><span class="v">${esc(info.state || '-')}</span></div>
+      <div class="ip-row"><span class="k">MAC</span><span class="v">${esc(info.mac || '-')}</span></div>
+    </div>`;
+  };
+
+  box.innerHTML = `
+    <div class="card dev-card"><h3>电量</h3>${battHtml}</div>
+    ${ipCard('有线 IP（USB RNDIS）', wired.iface || 'usb0', wired)}
+    ${ipCard('无线 IP（WiFi）', wifi.iface || 'wlan0', wifi)}
+    <div class="card dev-card"><h3>默认路由</h3>
+      <div class="dev-big" style="font-size:16px">${gw.gateway ? esc(gw.gateway) + ' <span class="dev-sub">via ' + esc(gw.iface || '-') + '</span>' : '<span class="status-warn">无默认路由</span>'}</div>
+      <div class="dev-sub">当前出网网卡：${esc(gw.iface || '无')}</div>
+    </div>
+  `;
+}
+
+/* ==================== 机器人项目 ==================== */
+let projIds = [];
+
+function renderProjects(ps) {
+  const box = document.getElementById('projectGrid');
+  if (!ps || ps.ok === false || !ps.projects || !ps.projects.length) {
+    const msg = ps && ps.error
+      ? '项目读取失败：' + esc(ps.error)
+      : '没有发现可管理的机器人项目。新增项目 = 在手机上安装一个 OpenRC 服务，面板会自动发现。';
+    box.innerHTML = `<div class="card"><div class="dev-sub">${msg}</div></div>`;
+    return;
+  }
+  projIds = ps.projects.map(p => p.id);
+  box.innerHTML = ps.projects.map((p, i) => {
+    const running = !!p.running;
+    const statusText = running ? '运行中' : (p.status === 'crashed' ? '已崩溃' : '已停止');
+    const cls = running ? 'status-ok' : 'status-err';
+    return `<div class="card proj-card">
+      <div class="proj-head">
+        <h3>${esc(p.name)}</h3>
+        <span class="proj-badge ${cls}">${esc(statusText)}</span>
+      </div>
+      <div class="proj-meta">
+        服务：<b>${esc(p.service)}</b><br>
+        目录：${esc(p.dir || '未配置')}<br>
+        ${p.port ? '端口：<b>' + esc(p.port) + '</b><br>' : ''}
+        日志：${esc(p.log || '未配置')}
+      </div>
+      <div class="proj-actions">
+        <button onclick="projAction(projIds[${i}],'start')" ${running ? 'disabled' : ''}>启动</button>
+        <button class="danger" onclick="projAction(projIds[${i}],'stop')" ${running ? '' : 'disabled'}>停止</button>
+        <button onclick="projAction(projIds[${i}],'restart')">重启</button>
+        <button onclick="projLogs(projIds[${i}],${i})">查看日志</button>
+      </div>
+      <pre class="proj-log" id="plog-${i}"></pre>
+    </div>`;
+  }).join('');
+}
+
+async function projAction(id, action) {
+  if (action !== 'start' && !confirm(`确认${action === 'stop' ? '停止' : '重启'}项目 ${id}？机器人会短暂中断。`)) return;
+  const verb = action === 'start' ? '启动' : (action === 'stop' ? '停止' : '重启');
+  toast(`正在${verb}：${id}…`, true);
+  try {
+    const r = await fetch(`/api/projects/${encodeURIComponent(id)}/action`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action})
+    }).then(x => x.json());
+    toast(r.ok ? `已${verb}：${id}` : `操作失败：${(r.output || r.error || '未知').slice(0, 160)}`, r.ok);
+    await refresh(true);
+  } catch (e) {
+    toast('操作失败：' + e, false);
+  }
+}
+
+async function projLogs(id, idx) {
+  const el = document.getElementById('plog-' + idx);
+  if (!el) return;
+  if (el.classList.contains('show')) {
+    el.classList.remove('show');
+    return;
+  }
+  el.classList.add('show');
+  el.textContent = '读取中…';
+  try {
+    const r = await fetch(`/api/projects/${encodeURIComponent(id)}/logs?lines=200`).then(x => x.json());
+    el.textContent = r.ok ? (r.logs || '(空)') : ('读取失败：' + (r.error || '未知'));
+    el.scrollTop = el.scrollHeight;
+  } catch (e) {
+    el.textContent = '读取失败：' + e;
+  }
 }
 
 /* ==================== WiFi 管理 ==================== */
@@ -512,7 +628,7 @@ function toast(msg, ok) {
 
 function renderLogs(lg) {
   const box = document.getElementById('logBox');
-  if (!lg.ok) {
+  if (!lg || !lg.ok) {
     box.textContent = '日志拉取失败: ' + (lg.error || '未知');
     return;
   }
@@ -533,7 +649,6 @@ function esc(s) {
 }
 
 refresh(true);
-loadWifi();
 startLoop();
 </script>
 </body>
