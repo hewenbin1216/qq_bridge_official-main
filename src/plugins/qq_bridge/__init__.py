@@ -6782,6 +6782,16 @@ def _is_game_cmd_bare(text: str) -> bool:
         return False
 
 
+def _is_wf_menu_text(text: str) -> bool:
+    """是否命中 wf菜单卡（复用 game_tools.is_wf_menu_cmd 单一真源，懒加载防循环依赖）。"""
+    try:
+        from .game_tools import is_wf_menu_cmd
+        parts = (text or "").strip().split(None, 1)
+        return bool(is_wf_menu_cmd(parts[0], parts[1] if len(parts) > 1 else ""))
+    except Exception:  # noqa: BLE001 — game_tools 未就绪时不让位
+        return False
+
+
 async def _route(ev, trace_id: str) -> None:
     """归一化之后的**统一业务路由**（与协议无关）。
 
@@ -6978,10 +6988,11 @@ async def _route(ev, trace_id: str) -> None:
         await _handle_group_fun(ev, trace_id, bot)
         return
 
-    # ---- 菜单卡归口（2026-12-02）：裸「菜单」由 game_tools(priority=5) 出图片卡，
-    # 主流程静默让位，避免 KEYWORD_GATE 关闭时被当生图提示词再画一张图（双回包）。
+    # ---- 菜单卡归口（2026-12-02，2026-12-29 扩 wf菜单）：裸「菜单」/「wf菜单」
+    # 由 game_tools(priority=5) 出图片卡，主流程静默让位，避免 KEYWORD_GATE
+    # 关闭时被当生图提示词再画一张图（双回包）。
     # 「帮助」不在此列——游戏模式下 game_tools 会让位给斗破/修仙 helper，主流程需放行。
-    if _gf == "菜单" or _gf == "#菜单":
+    if _gf == "菜单" or _gf == "#菜单" or _is_wf_menu_text(_gf):
         return
 
     # ---- 宿主机管家（M6 2026-10-20）：/pc 命令族 + 自然语言直通车 ----

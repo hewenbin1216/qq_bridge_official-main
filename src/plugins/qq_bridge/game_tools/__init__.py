@@ -287,6 +287,20 @@ _GAME_ALIAS = {
 }
 
 
+#: wf菜单触发词（裸词 / # 前缀 / #wf 子命令三种形态，与 _match_natural 对齐）。
+#: 无空格「wf菜单」会被 _match_natural 拆成 cmd="wf", arg="菜单"。
+_WF_MENU_CMDS = frozenset({"wf菜单", "星际战甲菜单", "战甲菜单"})
+_WF_MENU_PARENTS = frozenset({"wf", "星际战甲", "战甲"})
+_WF_MENU_SUBARGS = frozenset({"菜单", "帮助", "help", "menu"})
+
+
+def is_wf_menu_cmd(cmd: str, arg: str = "") -> bool:
+    """是否命中星际战甲全功能菜单卡（wf菜单 / #wf菜单 / #wf 菜单 / 星际战甲菜单）。"""
+    c = (cmd or "").strip().lower().lstrip("#＃/")
+    a = (arg or "").strip().lower()
+    return c in _WF_MENU_CMDS or (c in _WF_MENU_PARENTS and a in _WF_MENU_SUBARGS)
+
+
 async def _handle_safe(bot: Bot, event: MessageEvent) -> None:
     """_handle 安全包装：任何异常落文件日志 + 降级纯文本，绝不静默。
 
@@ -2375,6 +2389,27 @@ async def _handle(bot: Bot, event: MessageEvent) -> None:
                 return
             except Exception as _me:  # noqa: BLE001 — 出图失败降级文本 HELP
                 logger.warning("gt_menu_card_failed: %s: %s" % (type(_me).__name__, str(_me)[:160]))
+
+        # wf菜单卡（2026-12-29）：「wf菜单 / #wf菜单 / #wf 菜单 / 星际战甲菜单」
+        # 发星际战甲全功能双列菜单图；与「菜单」总卡同一出图/降级口径。
+        if is_wf_menu_cmd(cmd, arg):
+            try:
+                from .. import pic as _pic_mod  # noqa: PLC0415
+                from ..media import send_pic as _send_pic  # noqa: PLC0415
+                from .wf_reference import wf_menu_groups as _wf_menu_groups  # noqa: PLC0415
+                _png = await asyncio.to_thread(
+                    _pic_mod.render_sync, "wf_menu", groups=_wf_menu_groups())
+                _ctx = {
+                    "user_id": getattr(event, "user_id", 0),
+                    "group_id": getattr(event, "group_id", 0),
+                    "channel": getattr(event, "channel", "napcat"),
+                }
+                await asyncio.wait_for(_send_pic(_ctx, _png), timeout=60.0)
+                _flog.info(_jlog("gt_wf_menu_card_sent", bytes=len(_png)))
+                return
+            except Exception as _wme:  # noqa: BLE001 — 出图失败降级 warframe 纯文本帮助
+                logger.warning("gt_wf_menu_card_failed: %s: %s"
+                               % (type(_wme).__name__, str(_wme)[:160]))
 
         reply = await dispatch(cmd, arg, _sk(event))
     except Exception as e:  # noqa: BLE001 — 工具是旁路，绝不拖垮消息循环
