@@ -20,7 +20,7 @@
 |---|---|
 | **机器** | 小米 6（sagit / MSM8998 / 8 核 / 5.6G RAM），裸机 Linux，无 Android、无 Docker |
 | **系统** | postmarketOS v26.06 = Alpine + OpenRC + mainline 6.0.0，rootfs 在 loop 镜像（4.6G） |
-| **SSH** | `ssh pmos@192.168.0.50`（密码 `123456`，电脑已配免密）；WiFi 挂了走 USB：`ssh pmos@172.16.42.1` |
+| **SSH** | `ssh pmos@192.168.0.50`（密码 `123456`，电脑已配免密）；WiFi 挂了走 USB：`ssh pmos@172.16.42.1`；2026-12-28 实测手机 WiFi 已为 DHCP `192.168.9.118`，连接前以手机 `wlan0` 实际地址为准（详见 `docs/新电脑接管说明书_管理面板与后续工作_2026-12-12.md` §9.2） |
 | **日志面板** | `http://192.168.0.50:8091`（无密码，局域网直开） |
 | **代码** | `/home/pmos/qq_bridge`（242MB），venv `/home/pmos/venv`（Python 3.14.10） |
 | **存档** | `data/doupo/doupo.sqlite`、`data/doupo/puppet_data.sqlite`、`data/xiuxian/xiuxian.sqlite` |
